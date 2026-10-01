@@ -5,32 +5,34 @@ export type HeapObject = { id: string; type: string; fields: Variable[] };
 export type Memory = { frames: Frame[]; heap: HeapObject[] };
 export type Step = { line: number | null; title: string; detail: string; memory: Memory };
 
-export const source = [
-  'class Box {',
-  '    int value;',
-  '    Box(int value) {',
-  '        this.value = value;',
-  '    }',
-  '}',
-  '',
-  'class Demo {',
-  '    static void update(Box target) {',
-  '        target.value = 7;',
-  '    }',
-  '    public static void main(String[] args) {',
-  '        Box first = new Box(3);',
-  '        Box second = first;',
-  '        update(second);',
-  '        first = null;',
-  '    }',
-  '}',
-];
+function createSource(initialValue: number, updatedValue: number): string[] {
+  return [
+    'class Box {',
+    '    int value;',
+    '    Box(int value) {',
+    '        this.value = value;',
+    '    }',
+    '}',
+    '',
+    'class Demo {',
+    '    static void update(Box target) {',
+    `        target.value = ${updatedValue};`,
+    '    }',
+    '    public static void main(String[] args) {',
+    `        Box first = new Box(${initialValue});`,
+    '        Box second = first;',
+    '        update(second);',
+    '        first = null;',
+    '    }',
+    '}',
+  ];
+}
 
 const primitive = (text: string): Value => ({ kind: 'primitive', text });
 const reference = (id: string | null): Value => ({ kind: 'reference', id });
 const copy = (memory: Memory): Memory => structuredClone(memory);
 
-function createSteps(): Step[] {
+function createSteps(initialValue: number, updatedValue: number): Step[] {
   let memory: Memory = { frames: [], heap: [] };
   const steps: Step[] = [];
   function record(line: number | null, title: string, detail: string, change?: () => void) {
@@ -53,11 +55,11 @@ function createSteps(): Step[] {
   });
   record(3, 'Enter the constructor', 'The constructor gets its own stack frame. this points to the new Box.', () => {
     memory.frames.push({ id: 'constructor', name: 'Box(int value)', variables: [
-      { name: 'this', value: reference('box') }, { name: 'value', value: primitive('3') },
+      { name: 'this', value: reference('box') }, { name: 'value', value: primitive(String(initialValue))},
     ] });
   });
   record(4, 'Set the field', 'The constructor copies its primitive parameter into the Box field.', () => {
-    memory.heap.find(object => object.id === 'box')!.fields[0].value = primitive('3');
+    memory.heap.find(object => object.id === 'box')!.fields[0].value = primitive(String(initialValue));
   });
   record(13, 'Return to main', 'The constructor frame disappears and first receives the reference to the Box.', () => {
     memory.frames.pop();
@@ -69,9 +71,15 @@ function createSteps(): Step[] {
   record(15, 'Call update', 'The argument reference is copied into the parameter target in a new stack frame.', () => {
     memory.frames.push({ id: 'update', name: 'update(Box target)', variables: [{ name: 'target', value: reference('box') }] });
   });
-  record(10, 'Mutate the shared Box', 'target points to the same object, so both first and second now observe value 7.', () => {
-    memory.heap.find(object => object.id === 'box')!.fields[0].value = primitive('7');
-  });
+  record(
+  10,
+  'Mutate the shared Box',
+  `target points to the same object, so both first and second now observe value ${updatedValue}.`,
+  () => {
+    memory.heap.find(object => object.id === 'box')!.fields[0].value =
+      primitive(String(updatedValue));
+  }
+);
   record(15, 'Return from update', 'Only the update frame is removed. The Box remains reachable from main.', () => {
     memory.frames.pop();
   });
@@ -84,4 +92,19 @@ function createSteps(): Step[] {
   return steps;
 }
 
-export const steps = createSteps();
+export type Problem = {
+  source: string[];
+  steps: Step[];
+};
+
+export function generateProblem(): Problem {
+  // Separate ranges guarantee that the field mutation changes its value.
+  const initialValue = Math.floor(Math.random() * 9) + 1;
+  const updatedValue = Math.floor(Math.random() * 90) + 10;
+
+  // Generate the displayed code and execution trace from the same values.
+  return {
+    source: createSource(initialValue, updatedValue),
+    steps: createSteps(initialValue, updatedValue),
+  };
+}
