@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { generateProblem, type Memory, type Value } from './trace';
+import { generateProblemForFamily, type ProblemFamily, type Memory, type Value } from './trace';
 
 const frameX = 30;
 const frameWidth = 310;
@@ -299,7 +299,7 @@ function MemoryDiagram({
 }
 
 export default function App() {
-  const [problem, setProblem] = useState(generateProblem);
+  const [problem, setProblem] = useState(() => generateProblemForFamily('aliasing'));
   const [index, setIndex] = useState(0);
 
   const { source, steps } = problem;
@@ -307,7 +307,12 @@ export default function App() {
   const lastIndex = steps.length - 1;
 
   function handleNewProblem() {
-    setProblem(generateProblem());
+    setProblem(generateProblemForFamily(problem.family));
+    setIndex(0);
+  }
+
+  function handleFamilyChange(family: ProblemFamily) {
+    setProblem(generateProblemForFamily(family));
     setIndex(0);
   }
 
@@ -361,6 +366,28 @@ export default function App() {
             </p>
           </div>
 
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' }}>
+            <label htmlFor="problem-family" style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }}>
+              Problem family
+              <select
+                id="problem-family"
+                value={problem.family}
+                onChange={event => handleFamilyChange(event.target.value as ProblemFamily)}
+                style={{
+                  background: '#152237',
+                  color: '#edf5ff',
+                  border: '1px solid #34465e',
+                  borderRadius: '8px',
+                  padding: '10px 12px',
+                  font: 'inherit',
+                  cursor: 'pointer',
+                  maxWidth: '100%',
+                }}
+              >
+                <option value="reference-copy">Reference Copy</option>
+                <option value="two-objects">Two Distinct Objects</option>
+              </select>
+            </label>
           <button
             type="button"
             className="new-problem-button"
@@ -368,6 +395,7 @@ export default function App() {
           >
             New problem
           </button>
+          </div>
         </div>
 
         <section
