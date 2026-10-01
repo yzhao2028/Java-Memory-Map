@@ -12,7 +12,8 @@ export type Step = {
   detail: string;
   memory: Memory;
 };
-export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects' | 'reassignment-null';
+export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects' | 'reassignment-null'
+  | 'constructors' | 'object-references';
 export type Problem = {
   family: ProblemFamily;
   source: string[];
@@ -212,7 +213,7 @@ function createProblem(
 
 // Compatible with useState(generateProblem) and generateProblem() in App.tsx.
 export function generateProblem(): Problem {
-  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects', 'reassignment-null'];
+  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects', 'reassignment-null', 'constructors', 'object-references'];
   return generateProblemForFamily(families[Math.floor(Math.random() * families.length)]);
 }
 
@@ -223,6 +224,12 @@ export function generateProblemForFamily(family: ProblemFamily): Problem {
   const updatedValue = randomValue([initialValue, secondValue]);
   if (family === 'primitives') {
     return createPrimitiveProblem(initialValue, updatedValue, secondValue);
+  }
+  if (family === 'constructors') {
+    return createConstructorProblem(initialValue, secondValue, updatedValue);
+  }
+  if (family === 'object-references') {
+    return createObjectReferencesProblem(initialValue, secondValue, updatedValue);
   }
   return createProblem(family, initialValue, secondValue, updatedValue);
 }
@@ -300,4 +307,242 @@ function createPrimitiveProblem(initialValue: number, updatedValue: number, incr
     memory: { frames: [], heap: [] },
   });
   return { family: 'primitives', source, steps };
+}
+
+// These families need several snapshots of one source line (allocation, call,
+// constructor return, and assignment). Named lines avoid hard-coded offsets.
+function createTrace(family: ProblemFamily) {
+  const source: string[] = [];
+  const lines = new Map<string, number>();
+  const memory: Memory = { frames: [], heap: [] };
+  const steps: Step[] = [];
+
+  function add(text: string, key?: string) {
+    source.push(text);
+    if (key) lines.set(key, source.length);
+  }
+
+  function record(key: string | null, title: string, detail: string) {
+    const line = key === null ? null : lines.get(key);
+    if (line === undefined) throw new Error(`Missing source line: ${key}`);
+    steps.push({ line, title, detail, memory: structuredClone(memory) });
+  }
+
+  function enterMain() {
+    memory.frames.push({ id: 'main', name: 'main(String[] args)', variables: [] });
+    record('main', 'Enter main', 'The main frame is created. This teaching diagram omits args and its array.');
+  }
+
+  function assignLocal(name: string, value: Value) {
+    const main = memory.frames.find(frame => frame.id === 'main');
+    if (!main) throw new Error('Missing main frame');
+    const variable = main.variables.find(variable => variable.name === name);
+    if (variable) variable.value = value;
+    else main.variables.push({ name, value });
+  }
+
+  function assignField(id: string, name: string, value: Value) {
+    const field = memory.heap.find(object => object.id === id)?.fields.find(field => field.name === name);
+    if (!field) throw new Error(`Missing field: ${id}.${name}`);
+    field.value = value;
+  }
+
+  function finish() {
+    memory.frames = [];
+    memory.heap = [];
+    record('mainReturn', 'main has finished', 'The main frame disappears. This visualizer clears the entire map at program completion; this does not represent immediate JVM garbage collection.');
+    return { family, source, steps };
+  }
+
+  return { add, record, memory, enterMain, assignLocal, assignField, finish };
+}
+
+function createConstructorProblem(initialValue: number, secondValue: number, updatedValue: number): Problem {
+  const trace = createTrace('constructors');
+  const { add, record, memory, enterMain, assignLocal, assignField, finish } = trace;
+  const count = randomValue([initialValue, secondValue, updatedValue]);
+  add('class Box {');
+  add('    int value;');
+  add(`    int count = ${count};`, 'fieldInitializer');
+  add('    boolean ready;');
+  add('    Box peer;');
+  add('');
+  add('    Box() {', 'noArgsConstructor');
+  add(`        this(${initialValue});`, 'chain');
+  add('        this.ready = true;', 'ready');
+  add('    }', 'noArgsReturn');
+  add('');
+  add('    Box(int value) {', 'parameterConstructor');
+  add('        this.value = value;', 'setValue');
+  add(`        value = ${updatedValue};`, 'changeParameter');
+  add('    }', 'parameterReturn');
+  add('}');
+  add('');
+  add('public class Demo {');
+  add('    public static void main(String[] args) {', 'main');
+  add('        Box first = new Box();', 'first');
+  add(`        Box second = new Box(${secondValue});`, 'second');
+  add('    }', 'mainReturn');
+  add('}');
+
+  record(null, 'Ready to start', 'Trace Java field defaults, an explicit field initializer, constructor parameters, this.field assignments, and constructor chaining with this(...). Both constructors in a chain initialize the same object.');
+  enterMain();
+
+  function construct(id: string, local: string, value: number, chained: boolean) {
+    memory.heap.push({
+      id,
+      type: 'Box',
+      fields: [
+        { name: 'value', value: primitive(0) },
+        { name: 'count', value: primitive(0) },
+        { name: 'ready', value: { kind: 'primitive', text: 'false' } },
+        { name: 'peer', value: reference(null) },
+      ],
+    });
+    record(local, `Allocate Box #${id} with default fields`, 'Before explicit initialization, int fields are 0, boolean fields are false, and reference fields are null. The caller does not receive its reference until construction finishes.');
+
+    if (chained) {
+      memory.frames.push({
+        id: `constructor-noargs-${id}`,
+        name: 'Box()',
+        variables: [{ name: 'this', value: reference(id) }],
+      });
+      record('noArgsConstructor', 'Enter Box()', `The no-argument constructor receives this, a reference to Box #${id}.`);
+      record('chain', 'Chain to Box(int value)', `this(${value}) invokes another constructor on the same Box #${id}. It does not allocate a second object.`);
+    }
+
+    const parameterFrame: Frame = {
+      id: `constructor-int-${id}`,
+      name: 'Box(int value)',
+      variables: [
+        { name: 'this', value: reference(id) },
+        { name: 'value', value: primitive(value) },
+      ],
+    };
+    memory.frames.push(parameterFrame);
+    record('parameterConstructor', 'Enter Box(int value)', `The parameter value holds ${value} on the stack. this points to Box #${id}, whose field value is still 0. The implicit Object constructor is omitted.`);
+
+    assignField(id, 'count', primitive(count));
+    record('fieldInitializer', 'Run the explicit field initializer', `After the implicit superclass constructor, count = ${count} runs before the Box(int value) body. Field initializers run once per object, including when constructors are chained.`);
+
+    assignField(id, 'value', primitive(value));
+    record('setValue', 'Copy the parameter into this.value', `this.value names the heap field; value names the constructor parameter. The assignment copies ${value} into Box #${id}.`);
+
+    parameterFrame.variables[1].value = primitive(updatedValue);
+    record('changeParameter', 'Reassign only the constructor parameter', `value now holds ${updatedValue} in the constructor frame. Box #${id}.value keeps ${value}; a primitive parameter and an object field have separate value cells.`);
+
+    memory.frames.pop();
+    record('parameterReturn', 'Return from Box(int value)', chained
+      ? `The parameterized constructor frame disappears. Execution resumes in Box(); both frames referred to Box #${id}.`
+      : `The constructor frame disappears. Box #${id} remains on the heap, ready to be assigned to ${local}.`);
+
+    if (chained) {
+      assignField(id, 'ready', { kind: 'primitive', text: 'true' });
+      record('ready', 'Resume the no-argument constructor', `Box() sets ready to true on the same Box #${id}. The field initializer does not run again.`);
+      memory.frames.pop();
+      record('noArgsReturn', 'Return from Box()', `The no-argument constructor frame disappears. Construction of Box #${id} is complete.`);
+    }
+
+    assignLocal(local, reference(id));
+    record(local, `Assign ${local}`, `${local} now points to the completed Box #${id}. Its ready field is ${chained ? 'true' : 'false'}, and peer remains null.`);
+  }
+
+  construct('1', 'first', initialValue, true);
+  construct('2', 'second', secondValue, false);
+  return finish();
+}
+
+function createObjectReferencesProblem(initialValue: number, secondValue: number, updatedValue: number): Problem {
+  const trace = createTrace('object-references');
+  const { add, record, memory, enterMain, assignLocal, assignField, finish } = trace;
+  const replacementValue = randomValue([initialValue, secondValue, updatedValue]);
+  add('class Box {');
+  add('    int value;');
+  add('    Box(int value) {', 'boxConstructor');
+  add('        this.value = value;', 'boxInitialize');
+  add('    }', 'boxReturn');
+  add('}');
+  add('');
+  add('class Holder {');
+  add('    Box child;');
+  add('    Holder(Box child) {', 'holderConstructor');
+  add('        this.child = child;', 'holderInitialize');
+  add('    }', 'holderReturn');
+  add('}');
+  add('');
+  add('public class Demo {');
+  add('    public static void main(String[] args) {', 'main');
+  add(`        Box shared = new Box(${initialValue});`, 'shared');
+  add('        Holder first = new Holder(shared);', 'first');
+  add('        Holder second = new Holder(shared);', 'second');
+  add(`        first.child.value = ${updatedValue};`, 'mutateShared');
+  add(`        Box replacement = new Box(${secondValue});`, 'replacement');
+  add('        first.child = replacement;', 'replaceChild');
+  add(`        first.child.value = ${replacementValue};`, 'mutateReplacement');
+  add('        second.child = null;', 'nullChild');
+  add('        shared = null;', 'nullShared');
+  add('        replacement = null;', 'nullReplacement');
+  add('    }', 'mainReturn');
+  add('}');
+
+  record(null, 'Ready to start', 'Trace reference fields that point from one heap object to another. Two Holder objects will share a child Box, then one Holder will receive a different child.');
+  enterMain();
+
+  function constructBox(id: string, local: string, value: number) {
+    memory.heap.push({ id, type: 'Box', fields: [{ name: 'value', value: primitive(0) }] });
+    record(local, `Allocate Box #${id}`, 'A Box is allocated on the heap. Its int field initially contains 0.');
+    memory.frames.push({
+      id: `constructor-${id}`,
+      name: 'Box(int value)',
+      variables: [{ name: 'this', value: reference(id) }, { name: 'value', value: primitive(value) }],
+    });
+    record('boxConstructor', 'Enter the Box constructor', `this refers to Box #${id}; the primitive parameter value holds ${value}.`);
+    assignField(id, 'value', primitive(value));
+    record('boxInitialize', 'Initialize the Box field', `this.value = value copies ${value} into Box #${id}.`);
+    memory.frames.pop();
+    record('boxReturn', 'Return from the Box constructor', 'The constructor frame disappears; the Box remains on the heap.');
+    assignLocal(local, reference(id));
+    record(local, `Assign ${local}`, `${local} receives a reference to Box #${id}.`);
+  }
+
+  function constructHolder(id: string, local: string) {
+    memory.heap.push({ id, type: 'Holder', fields: [{ name: 'child', value: reference(null) }] });
+    record(local, `Allocate Holder #${id}`, 'A new Holder is allocated. Its reference field child initially contains null; a child Box is not automatically created.');
+    memory.frames.push({
+      id: `constructor-${id}`,
+      name: 'Holder(Box child)',
+      variables: [{ name: 'this', value: reference(id) }, { name: 'child', value: reference('1') }],
+    });
+    record('holderConstructor', 'Enter the Holder constructor', `this points to Holder #${id}. The parameter child receives a copy of shared’s reference to Box #1.`);
+    assignField(id, 'child', reference('1'));
+    record('holderInitialize', 'Store a reference in the heap field', `this.child = child copies the reference to Box #1 into Holder #${id}.child. The new heap-to-heap arrow points to the existing Box; the Box itself is not copied.`);
+    memory.frames.pop();
+    record('holderReturn', 'Return from the Holder constructor', `The constructor frame disappears. Holder #${id}.child still points to Box #1.`);
+    assignLocal(local, reference(id));
+    record(local, `Assign ${local}`, `${local} points to Holder #${id}, which reaches Box #1 through its child field.`);
+  }
+
+  constructBox('1', 'shared', initialValue);
+  constructHolder('2', 'first');
+  constructHolder('3', 'second');
+
+  assignField('1', 'value', primitive(updatedValue));
+  record('mutateShared', 'Mutate the shared child', `first.child.value follows first → Holder #2 → Box #1 and changes value to ${updatedValue}. second.child and shared reach that same Box, so they observe the change too.`);
+
+  constructBox('4', 'replacement', secondValue);
+  assignField('2', 'child', reference('4'));
+  record('replaceChild', 'Replace one reference field', 'Only Holder #2.child changes to point to Box #4. Holder #3.child still points to Box #1. Neither Box is copied or changed by this reference assignment.');
+
+  assignField('4', 'value', primitive(replacementValue));
+  record('mutateReplacement', 'Mutate the replacement child', `first.child.value changes Box #4 to ${replacementValue}. replacement observes this change; second.child still reaches Box #1 with value ${updatedValue}.`);
+
+  assignField('3', 'child', reference(null));
+  record('nullChild', 'Clear second.child', 'Holder #3 remains reachable through second, but its child field is null and its heap-to-heap arrow disappears. shared still reaches Box #1; first.child still reaches Box #4.');
+
+  assignLocal('shared', reference(null));
+  record('nullShared', 'The original child becomes unreachable', 'No local or object field now refers to Box #1. It is eligible for garbage collection but stays drawn because Java does not guarantee immediate collection.');
+
+  assignLocal('replacement', reference(null));
+  record('nullReplacement', 'The replacement remains reachable through a field', 'replacement is null, but first → Holder #2 → Box #4 remains a valid path. Heap objects can remain reachable through another object even without a direct local reference.');
+  return finish();
 }

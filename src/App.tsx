@@ -106,15 +106,31 @@ function MemoryDiagram({
     }),
   );
 
+  // Reference fields live in heap objects, so their arrows start in the heap.
+  // Route them around the right edge to keep object fields readable.
+  const heapArrows = objectPositions.flatMap(({ item, y }) =>
+    item.fields.flatMap((field, index) => {
+      if (field.value.kind !== 'reference' || field.value.id === null) return [];
+      const destination = objectY.get(field.value.id);
+      if (destination === undefined) return [];
+      return [{
+        key: `heap-${item.id}-${field.name}`,
+        startY: y + headingHeight + index * rowHeight + rowHeight / 2,
+        endY: destination + headingHeight / 2,
+      }];
+    }),
+  );
+  const diagramWidth = heapArrows.length ? 990 + heapArrows.length * 18 : 910;
+
   return (
     <div
       className="diagram-scroll"
       role="img"
-      aria-label={`Memory diagram with ${frames.length} stack frames, ${memory.heap.length} heap objects, and ${arrows.length} reference arrows`}
+      aria-label={`Memory diagram with ${frames.length} stack frames, ${memory.heap.length} heap objects, and ${arrows.length + heapArrows.length} reference arrows`}
     >
       <svg
         className="diagram"
-        viewBox={`0 0 910 ${height}`}
+        viewBox={`0 0 ${diagramWidth} ${height}`}
         xmlns="http://www.w3.org/2000/svg"
       >
         <defs>
@@ -274,7 +290,11 @@ function MemoryDiagram({
                 </text>
 
                 <text
-                  className="variable-value"
+                  className={
+                    field.value.kind === 'reference' && field.value.id !== null
+                      ? 'reference-value'
+                      : 'variable-value'
+                  }
                   x={objectX + objectWidth - 19}
                   y={y + headingHeight + (index + 1) * rowHeight - 12}
                   textAnchor="end"
@@ -291,6 +311,14 @@ function MemoryDiagram({
             key={key}
             className="reference-arrow"
             d={`M ${frameX + frameWidth - 8} ${startY} C ${424 + index * 7} ${startY}, ${520 - index * 7} ${endY}, ${objectX - 7} ${endY}`}
+            markerEnd="url(#arrowhead)"
+          />
+        ))}
+        {heapArrows.map(({ key, startY, endY }, index) => (
+          <path
+            key={key}
+            className="reference-arrow"
+            d={`M ${objectX + objectWidth - 8} ${startY} C ${955 + index * 18} ${startY}, ${955 + index * 18} ${endY}, ${objectX + objectWidth + 7} ${endY}`}
             markerEnd="url(#arrowhead)"
           />
         ))}
@@ -389,6 +417,8 @@ export default function App() {
                 <option value="aliasing">Reference Copy</option>
                 <option value="two-objects">Two Distinct Objects</option>
                 <option value="reassignment-null">Reference reassignment and null</option>
+                <option value="constructors">Constructors and initialization</option>
+                <option value="object-references">Objects containing references</option>
               </select>
             </label>
           <button
