@@ -384,7 +384,7 @@ export default function App() {
                   maxWidth: '100%',
                 }}
               >
-                <option value="reference-copy">Reference Copy</option>
+                <option value="aliasing">Reference Copy</option>
                 <option value="two-objects">Two Distinct Objects</option>
               </select>
             </label>
