@@ -13,7 +13,7 @@ export type Step = {
   memory: Memory;
 };
 export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects' | 'reassignment-null'
-  | 'constructors' | 'object-references';
+  | 'constructors' | 'object-references' | 'static-primitives';
 export type Problem = {
   family: ProblemFamily;
   source: string[];
@@ -213,7 +213,7 @@ function createProblem(
 
 // Compatible with useState(generateProblem) and generateProblem() in App.tsx.
 export function generateProblem(): Problem {
-  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects', 'reassignment-null', 'constructors', 'object-references'];
+  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects', 'reassignment-null', 'constructors', 'object-references', 'static-primitives'];
   return generateProblemForFamily(families[Math.floor(Math.random() * families.length)]);
 }
 
@@ -224,6 +224,9 @@ export function generateProblemForFamily(family: ProblemFamily): Problem {
   const updatedValue = randomValue([initialValue, secondValue]);
   if (family === 'primitives') {
     return createPrimitiveProblem(initialValue, updatedValue, secondValue);
+  }
+  if (family === 'static-primitives') {
+    return createStaticPrimitiveProblem(initialValue, secondValue, updatedValue);
   }
   if (family === 'constructors') {
     return createConstructorProblem(initialValue, secondValue, updatedValue);
@@ -355,6 +358,70 @@ function createTrace(family: ProblemFamily) {
   }
 
   return { add, record, memory, enterMain, assignLocal, assignField, finish };
+}
+
+function createStaticPrimitiveProblem(firstValue: number, secondValue: number, increment: number): Problem {
+  const { add, record, memory, enterMain, assignLocal, finish } = createTrace('static-primitives');
+  add('public class Demo {');
+  add('    static int calculate(int first, int second) {', 'method');
+  add(`        first = first + ${increment};`, 'changeParameter');
+  add('        int total = first + second;', 'total');
+  add('        return total;', 'return');
+  add('    }');
+  add('');
+  add('    public static void main(String[] args) {', 'main');
+  add(`        int first = ${firstValue};`, 'first');
+  add(`        int second = ${secondValue};`, 'second');
+  add('        int result;', 'declareResult');
+  add('        result = calculate(first, second);', 'firstCall');
+  add('        result = calculate(result, first);', 'secondCall');
+  add('        int combined = result + second;', 'combined');
+  add('    }', 'mainReturn');
+  add('}');
+
+  record(null, 'Ready to start', 'Trace static method calls, primitive argument copies, parameter reassignment, local variables, and returned values. This teaching diagram omits args and its array; all displayed values live in stack frames. No static fields are declared.');
+  enterMain();
+  assignLocal('first', primitive(firstValue));
+  record('first', 'Initialize first in main', `first stores ${firstValue} in the main frame.`);
+  assignLocal('second', primitive(secondValue));
+  record('second', 'Initialize second in main', `second stores ${secondValue} in the main frame.`);
+  assignLocal('result', { kind: 'uninitialized' });
+  record('declareResult', 'Declare result', 'result has a blank value cell until a method call returns and the assignment completes. Local int variables do not receive a default value of 0.');
+
+  function call(key: string, callNumber: number, firstArgument: number, secondArgument: number) {
+    record(key, 'Evaluate the arguments', `The arguments evaluate to ${firstArgument} and ${secondArgument} in main. The assignment to result waits for calculate to return.`);
+    const frame: Frame = {
+      id: `calculate-${callNumber}`,
+      name: 'calculate(int first, int second)',
+      variables: [
+        { name: 'first', value: primitive(firstArgument) },
+        { name: 'second', value: primitive(secondArgument) },
+      ],
+    };
+    memory.frames.push(frame);
+    record('method', 'Enter calculate', `A new stack frame receives copies of ${firstArgument} and ${secondArgument}. Its parameters are separate from the variables in main, even when their names match. A static method has no this reference.`);
+
+    const changedFirst = firstArgument + increment;
+    frame.variables[0].value = primitive(changedFirst);
+    record('changeParameter', 'Reassign the copied parameter', `first becomes ${firstArgument} + ${increment} = ${changedFirst} only in calculate. main.first remains ${firstValue}, main.second remains ${secondValue}, and main.result is not assigned yet.`);
+
+    const returnedValue = changedFirst + secondArgument;
+    frame.variables.push({ name: 'total', value: primitive(returnedValue) });
+    record('total', 'Calculate the method local', `total stores ${changedFirst} + ${secondArgument} = ${returnedValue} in calculate's frame. The caller's variables remain unchanged.`);
+    record('return', 'Evaluate the return value', `return total evaluates to ${returnedValue}. The calculate frame is still shown at this evaluation step; result in main still holds its previous value (or remains blank).`);
+
+    memory.frames.pop();
+    record('return', 'Return from calculate', `The calculate frame, its parameters, and total disappear. The value ${returnedValue} is returned to the caller, ready for assignment; it is not a heap object or an extra stack variable.`);
+    assignLocal('result', primitive(returnedValue));
+    record(key, 'Assign the returned value in main', `result now stores ${returnedValue}. main.first remains ${firstValue} and main.second remains ${secondValue}. Each method invocation creates its own fresh frame.`);
+    return returnedValue;
+  }
+
+  const firstResult = call('firstCall', 1, firstValue, secondValue);
+  const finalResult = call('secondCall', 2, firstResult, firstValue);
+  assignLocal('combined', primitive(finalResult + secondValue));
+  record('combined', 'Use the result in the caller', `combined = result + second evaluates to ${finalResult} + ${secondValue} = ${finalResult + secondValue}. Both calculate frames have returned; only main remains.`);
+  return finish();
 }
 
 function createConstructorProblem(initialValue: number, secondValue: number, updatedValue: number): Problem {

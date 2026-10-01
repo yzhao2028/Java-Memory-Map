@@ -419,6 +419,7 @@ export default function App() {
                 <option value="reassignment-null">Reference reassignment and null</option>
                 <option value="constructors">Constructors and initialization</option>
                 <option value="object-references">Objects containing references</option>
+                <option value="static-primitives">Static methods with primitive parameters</option>
               </select>
             </label>
           <button
