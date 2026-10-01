@@ -388,6 +388,7 @@ export default function App() {
                 <option value="primitives">Primitive variables and assignments</option>
                 <option value="aliasing">Reference Copy</option>
                 <option value="two-objects">Two Distinct Objects</option>
+                <option value="reassignment-null">Reference reassignment and null</option>
               </select>
             </label>
           <button

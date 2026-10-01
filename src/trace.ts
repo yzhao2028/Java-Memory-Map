@@ -12,7 +12,7 @@ export type Step = {
   detail: string;
   memory: Memory;
 };
-export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects';
+export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects' | 'reassignment-null';
 export type Problem = {
   family: ProblemFamily;
   source: string[];
@@ -34,7 +34,8 @@ function createProblem(
   secondValue: number,
   updatedValue: number,
 ): Problem {
-  const distinct = family === 'two-objects';
+  const reassignment = family === 'reassignment-null';
+  const distinct = family === 'two-objects' || reassignment;
   const source: string[] = [];
   const lines = new Map<string, number>();
   function add(text: string, key?: string) {
@@ -50,14 +51,27 @@ function createProblem(
   add('}');
   add('');
   add('public class Demo {');
-  add('    static void update(Box target) {', 'update');
-  add(`        target.value = ${updatedValue};`, 'mutate');
-  add('    }', 'updateReturn');
-  add('');
+  if (!reassignment) {
+    add('    static void update(Box target) {', 'update');
+    add(`        target.value = ${updatedValue};`, 'mutate');
+    add('    }', 'updateReturn');
+    add('');
+  }
   add('    public static void main(String[] args) {', 'main');
   add(`        Box first = new Box(${initialValue});`, 'first');
   add(distinct ? `        Box second = new Box(${secondValue});` : '        Box second = first;', 'second');
-  add('        update(second);', 'call');
+  if (reassignment) {
+    add('        Box saved = first;', 'save');
+    add('        first = second;', 'redirect');
+    add('        second = null;', 'nullSecond');
+    add(`        first.value = ${updatedValue};`, 'mutateFirst');
+    add('        first = null;', 'nullFirst');
+    add('        second = saved;', 'restore');
+    add('        saved = null;', 'nullSaved');
+    add('        second = null;', 'nullLast');
+  } else {
+    add('        update(second);', 'call');
+  }
   add('    }', 'mainReturn');
   add('}');
 
@@ -118,7 +132,9 @@ function createProblem(
     record(key, `Assign ${variableName}`, `${variableName} now stores a reference to Box #${objectId}.`);
   }
 
-  record(null, 'Ready to start', distinct
+  record(null, 'Ready to start', reassignment
+    ? 'Trace reference reassignment and null. Changing a reference changes one variable, not the object or other references. This diagram omits args and its array.'
+    : distinct
     ? 'This program creates two distinct Box objects, then updates only the second object.'
     : 'This program creates one Box object and gives two variables references to it.');
 
@@ -135,23 +151,57 @@ function createProblem(
     record('second', 'Copy the reference', 'second receives a copy of first’s reference. Both variables point to Box #1; no new object is created.');
   }
 
-  record('call', 'Call update(second)', distinct
-    ? 'The reference stored in second is passed to update. first still points to a separate object.'
-    : 'The reference stored in second is passed to update. first and second still point to the same object.');
+  if (reassignment) {
+    const assign = (name: string, id: string | null) => {
+      const variable = mainFrame().variables.find(item => item.name === name);
+      if (!variable) throw new Error(`Missing variable: ${name}`);
+      variable.value = reference(id);
+    };
 
-  const targetId = distinct ? '2' : '1';
-  memory.frames.push({ id: 'update', name: 'update(Box target)', variables: [{ name: 'target', value: reference(targetId) }] });
-  record('update', 'Enter update', `The update frame is created. target receives a copy of second’s reference to Box #${targetId}.`);
+    mainFrame().variables.push({ name: 'saved', value: reference('1') });
+    record('save', 'Save the original reference', 'saved receives a copy of first’s reference to Box #1. first and saved point to Box #1; second points to Box #2. No new object is created.');
 
-  const target = memory.heap.find(object => object.id === targetId);
-  if (!target) throw new Error(`Missing object: ${targetId}`);
-  target.fields[0].value = primitive(updatedValue);
-  record('mutate', 'Update the object', distinct
-    ? `Only Box #2 changes to ${updatedValue}. second observes ${updatedValue}, while first still observes ${initialValue} in Box #1.`
-    : `target points to the same object, so both first and second now observe value ${updatedValue}.`);
+    assign('first', '2');
+    record('redirect', 'Redirect first to Box #2', 'first = second copies the reference to Box #2 into first. first and second now point to Box #2, while saved still points to Box #1. Neither object changes.');
 
-  memory.frames.pop();
-  record('updateReturn', 'Return from update', 'The update frame and its target parameter disappear. The main frame and heap objects remain.');
+    assign('second', null);
+    record('nullSecond', 'Assign null to second', 'second now contains null and has no reference arrow. first still points to Box #2, so Box #2 remains reachable. Setting one reference to null does not affect another reference.');
+
+    const object = memory.heap.find(item => item.id === '2');
+    if (!object) throw new Error('Missing object: 2');
+    object.fields[0].value = primitive(updatedValue);
+    record('mutateFirst', 'Change the object through first', `first is still a valid reference to Box #2, so first.value changes its field to ${updatedValue}. Box #1 keeps ${initialValue}, and second remains null.`);
+
+    assign('first', null);
+    record('nullFirst', 'Box #2 becomes unreachable', 'first now contains null. No variable refers to Box #2, so it is eligible for garbage collection. It stays drawn here because losing the last reference does not mean the JVM immediately collects it. saved still reaches Box #1.');
+
+    assign('second', '1');
+    record('restore', 'Give second the saved reference', 'second = saved copies the reference to Box #1. second and saved now point to Box #1. A variable containing null can later receive a valid reference; no new object is created.');
+
+    assign('saved', null);
+    record('nullSaved', 'Clear the saved reference', 'saved now contains null, but second still points to Box #1. Box #1 remains reachable, and its field value is unchanged.');
+
+    assign('second', null);
+    record('nullLast', 'Both Box objects are unreachable', 'All three local references contain null. Both Box objects are eligible for garbage collection, but remain on the heap in this trace until program completion. null is a reference value, not a heap object or an uninitialized variable.');
+  } else {
+    record('call', 'Call update(second)', distinct
+      ? 'The reference stored in second is passed to update. first still points to a separate object.'
+      : 'The reference stored in second is passed to update. first and second still point to the same object.');
+
+    const targetId = distinct ? '2' : '1';
+    memory.frames.push({ id: 'update', name: 'update(Box target)', variables: [{ name: 'target', value: reference(targetId) }] });
+    record('update', 'Enter update', `The update frame is created. target receives a copy of second’s reference to Box #${targetId}.`);
+
+    const target = memory.heap.find(object => object.id === targetId);
+    if (!target) throw new Error(`Missing object: ${targetId}`);
+    target.fields[0].value = primitive(updatedValue);
+    record('mutate', 'Update the object', distinct
+      ? `Only Box #2 changes to ${updatedValue}. second observes ${updatedValue}, while first still observes ${initialValue} in Box #1.`
+      : `target points to the same object, so both first and second now observe value ${updatedValue}.`);
+
+    memory.frames.pop();
+    record('updateReturn', 'Return from update', 'The update frame and its target parameter disappear. The main frame and heap objects remain.');
+  }
 
   memory.frames = [];
   memory.heap = [];
@@ -162,7 +212,7 @@ function createProblem(
 
 // Compatible with useState(generateProblem) and generateProblem() in App.tsx.
 export function generateProblem(): Problem {
-  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects'];
+  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects', 'reassignment-null'];
   return generateProblemForFamily(families[Math.floor(Math.random() * families.length)]);
 }
 
