@@ -11,6 +11,7 @@ const headingHeight = 49;
 const sectionGap = 18;
 
 function valueLabel(value: Value) {
+  if (value.kind === 'uninitialized') return '';
   if (value.kind === 'primitive') return value.text;
   return value.id === null ? 'null' : `→ ${value.id}`;
 }
@@ -299,7 +300,7 @@ function MemoryDiagram({
 }
 
 export default function App() {
-  const [problem, setProblem] = useState(() => generateProblemForFamily('aliasing'));
+  const [problem, setProblem] = useState(() => generateProblemForFamily('primitives'));
   const [index, setIndex] = useState(0);
 
   const { source, steps } = problem;
@@ -384,6 +385,7 @@ export default function App() {
                   maxWidth: '100%',
                 }}
               >
+                <option value="primitives">Primitive variables and assignments</option>
                 <option value="aliasing">Reference Copy</option>
                 <option value="two-objects">Two Distinct Objects</option>
               </select>

@@ -1,4 +1,5 @@
 export type Value =
+  | { kind: 'uninitialized' }
   | { kind: 'primitive'; text: string }
   | { kind: 'reference'; id: string | null };
 export type Variable = { name: string; value: Value };
@@ -11,7 +12,7 @@ export type Step = {
   detail: string;
   memory: Memory;
 };
-export type ProblemFamily = 'aliasing' | 'two-objects';
+export type ProblemFamily = 'primitives' | 'aliasing' | 'two-objects';
 export type Problem = {
   family: ProblemFamily;
   source: string[];
@@ -161,7 +162,8 @@ function createProblem(
 
 // Compatible with useState(generateProblem) and generateProblem() in App.tsx.
 export function generateProblem(): Problem {
-  return generateProblemForFamily(Math.random() < 0.5 ? 'aliasing' : 'two-objects');
+  const families: ProblemFamily[] = ['primitives', 'aliasing', 'two-objects'];
+  return generateProblemForFamily(families[Math.floor(Math.random() * families.length)]);
 }
 
 // Also useful when practicing or checking one particular family.
@@ -169,5 +171,83 @@ export function generateProblemForFamily(family: ProblemFamily): Problem {
   const initialValue = randomValue();
   const secondValue = randomValue([initialValue]);
   const updatedValue = randomValue([initialValue, secondValue]);
+  if (family === 'primitives') {
+    return createPrimitiveProblem(initialValue, updatedValue, secondValue);
+  }
   return createProblem(family, initialValue, secondValue, updatedValue);
+}
+
+function createPrimitiveProblem(initialValue: number, updatedValue: number, increment: number): Problem {
+  const source = [
+    'public class Demo {',
+    '    public static void main(String[] args) {',
+    '        int first;',
+    '        int second;',
+    `        first = ${initialValue};`,
+    '        second = first;',
+    `        first = ${updatedValue};`,
+    '        int total = first + second;',
+    '        second = total - second;',
+    `        total = second + ${increment};`,
+    '    }',
+    '}',
+  ];
+  const variables: Variable[] = [];
+  const steps: Step[] = [{
+    line: null,
+    title: 'Ready to start',
+    detail: 'Trace primitive declarations, value copies, reassignment, and arithmetic. Primitive locals live in the main stack frame; this diagram omits args and its array.',
+    memory: { frames: [], heap: [] },
+  }];
+
+  function record(line: number, title: string, detail: string) {
+    steps.push({
+      line,
+      title,
+      detail,
+      memory: {
+        frames: [{
+          id: 'main',
+          name: 'main(String[] args)',
+          variables: variables.map(variable => ({ ...variable, value: { ...variable.value } })),
+        }],
+        heap: [],
+      },
+    });
+  }
+
+  record(2, 'Enter main', 'The main stack frame is created. The args parameter is omitted from this simplified diagram.');
+
+  variables.push({ name: 'first', value: { kind: 'uninitialized' } });
+  record(3, 'Declare first', 'first is declared but has no assigned value, so its value cell is blank. Java does not give local int variables a default value of 0.');
+
+  variables.push({ name: 'second', value: { kind: 'uninitialized' } });
+  record(4, 'Declare second', 'second also has a blank value cell. A local variable must be assigned before its value can be read.');
+
+  variables[0].value = primitive(initialValue);
+  record(5, 'Assign first', `first now stores the primitive value ${initialValue} directly in the stack frame.`);
+
+  variables[1].value = primitive(initialValue);
+  record(6, 'Copy the primitive value', `second = first copies ${initialValue} into second. Each variable has its own value cell.`);
+
+  variables[0].value = primitive(updatedValue);
+  record(7, 'Reassign first', `first changes to ${updatedValue}. second keeps its copied value, ${initialValue}; changing first does not change second.`);
+
+  const total = updatedValue + initialValue;
+  variables.push({ name: 'total', value: primitive(total) });
+  record(8, 'Declare and initialize total', `first + second evaluates to ${updatedValue} + ${initialValue} = ${total}. That result is stored in total; first and second keep their values.`);
+
+  variables[1].value = primitive(total - initialValue);
+  record(9, 'Evaluate before assigning', `The right side uses the old value of second: ${total} - ${initialValue} = ${updatedValue}. Then second is replaced with ${updatedValue}. first and total keep their values.`);
+
+  variables[2].value = primitive(updatedValue + increment);
+  record(10, 'Reassign total using arithmetic', `second + ${increment} evaluates to ${updatedValue} + ${increment} = ${updatedValue + increment}. Only total changes.`);
+
+  steps.push({
+    line: 11,
+    title: 'main has finished',
+    detail: 'The main frame and its local variables disappear. The entire memory map is now empty.',
+    memory: { frames: [], heap: [] },
+  });
+  return { family: 'primitives', source, steps };
 }
